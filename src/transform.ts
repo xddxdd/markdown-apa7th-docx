@@ -1,4 +1,4 @@
-import { visit } from "unist-util-visit";
+import { visit, SKIP } from "unist-util-visit";
 import type {
   Root,
   RootContent,
@@ -7,6 +7,13 @@ import type {
   List,
   ListItem,
   Text,
+  Paragraph as MdastParagraph,
+  Image,
+  Table as MdastTable,
+  TableRow as MdastTableRow,
+  TableCell as MdastTableCell,
+  Code,
+  FootnoteDefinition,
 } from "mdast";
 import type {
   BodyElement,
@@ -25,10 +32,32 @@ import type {
   ConferencePresentationRef,
   DissertationRef,
   TechnicalReportRef,
+  FootnoteNote,
+  ImagePayload,
+  TableCellRuns,
 } from "./types.js";
 import type { ParsedDocument } from "./parse.js";
+import { loadImage } from "./image.js";
 
-export function transform(parsed: ParsedDocument): SemanticModel {
+export interface TransformOptions {
+  /** Directory used to resolve relative image paths (defaults to cwd). */
+  baseDir?: string;
+}
+
+interface TransformContext {
+  references: Record<string, ReferenceEntry>;
+  /** GFM footnote identifier → sequential docx footnote id. */
+  footnoteIds: Map<string, number>;
+  footnoteDefs: Map<string, FootnoteDefinition>;
+  baseDir?: string;
+  tableCount: number;
+  figureCount: number;
+}
+
+export function transform(
+  parsed: ParsedDocument,
+  options: TransformOptions = {},
+): SemanticModel {
   const { frontmatter: fm, mdast } = parsed;
   const references = fm.references ?? {};
 
@@ -55,6 +84,18 @@ export function transform(parsed: ParsedDocument): SemanticModel {
     };
   }
 
+  const ctx: TransformContext = {
+    references,
+    footnoteIds: new Map(),
+    footnoteDefs: new Map(),
+    baseDir: options.baseDir,
+    tableCount: 0,
+    figureCount: 0,
+  };
+
+  collectFootnotes(mdast, ctx);
+  attachCaptions(mdast);
+
   const citeKeys = collectCitationKeys(mdast);
   const citedRefs = collectCitedReferences(citeKeys, references);
 
@@ -79,23 +120,28 @@ export function transform(parsed: ParsedDocument): SemanticModel {
     }
 
     if (node.type === "paragraph") {
-      const runs = processInline(node, references);
+      const figure = tryBuildFigure(node as MdastParagraph, ctx);
+      if (figure) {
+        body.push(figure);
+        return;
+      }
+
+      const runs = processInline(node as MdastParagraph, ctx);
       body.push({ type: "paragraph", runs });
       return;
     }
 
     if (node.type === "blockquote") {
-      const children = processBlockChildren(node, references);
+      const children = processBlockChildren(node, ctx);
       body.push({ type: "block_quote", children });
-      return;
+      // SKIP: children were consumed above; descending again would duplicate them
+      return SKIP;
     }
 
     if (node.type === "list") {
       const list = node as List;
       const ordered = list.ordered ?? false;
-      const items = list.children.map((li: ListItem) =>
-        processBlockChildren(li, references),
-      );
+      const items = list.children.map((li: ListItem) => processBlockChildren(li, ctx));
       if (ordered) {
         body.push({
           type: "ordered_list",
@@ -105,14 +151,37 @@ export function transform(parsed: ParsedDocument): SemanticModel {
       } else {
         body.push({ type: "bullet_list", items });
       }
-      return;
+      return SKIP;
     }
 
     if (node.type === "thematicBreak") {
       body.push({ type: "page_break" });
       return;
     }
+
+    if (node.type === "table") {
+      body.push(buildTableElement(node as MdastTable, ctx));
+      return SKIP;
+    }
+
+    if (node.type === "code") {
+      body.push({ type: "code_block", text: (node as Code).value });
+      return;
+    }
+
+    if (node.type === "footnoteDefinition") {
+      // Content is collected into docx footnotes via collectFootnotes()
+      return SKIP;
+    }
   });
+
+  const footnotes: FootnoteNote[] = [];
+  for (const [identifier, id] of ctx.footnoteIds) {
+    const def = ctx.footnoteDefs.get(identifier);
+    if (def) {
+      footnotes.push({ id, content: processBlockChildren(def, ctx) });
+    }
+  }
 
   return {
     meta: fm,
@@ -120,6 +189,134 @@ export function transform(parsed: ParsedDocument): SemanticModel {
     abstract,
     body,
     references: citedRefs,
+    footnotes,
+  };
+}
+
+// --- Footnotes ---
+
+function collectFootnotes(mdast: Root, ctx: TransformContext): void {
+  const defs = new Map<string, FootnoteDefinition>();
+  visit(mdast, "footnoteDefinition", (node) => {
+    const def = node as FootnoteDefinition;
+    defs.set(def.identifier, def);
+  });
+
+  // Number footnotes by order of first reference in the text
+  visit(mdast, "footnoteReference", (node) => {
+    const identifier = (node as { identifier: string }).identifier;
+    if (defs.has(identifier) && !ctx.footnoteIds.has(identifier)) {
+      ctx.footnoteIds.set(identifier, ctx.footnoteIds.size + 1);
+    }
+  });
+
+  ctx.footnoteDefs = defs;
+}
+
+// --- Table/figure captions and notes ---
+
+// Convention: a paragraph line starting with ": " adjacent to a table or
+// image-only paragraph is its caption; one starting with "Note:" is its note.
+// Both work before or after the table/figure they describe.
+function attachCaptions(mdast: Root): void {
+  const top = mdast.children;
+  const consumed = new Set<number>();
+  for (let i = 0; i < top.length; i++) {
+    const node = top[i];
+    if (node.type !== "paragraph" || consumed.has(i)) continue;
+    const text = extractText(node).trim();
+
+    const noteMatch = text.match(/^Note:\s*(.+)$/i);
+    const captionMatch = text.match(/^:\s*(.+)$/);
+    if (!noteMatch && !captionMatch) continue;
+
+    const targetIdx = [i - 1, i + 1].find(
+      (j) =>
+        j >= 0 &&
+        j < top.length &&
+        !consumed.has(j) &&
+        (top[j].type === "table" ||
+          (top[j].type === "paragraph" && isImageOnly(top[j] as MdastParagraph))),
+    );
+    if (targetIdx === undefined) continue;
+
+    const extra = top[targetIdx] as unknown as Record<string, unknown>;
+    if (noteMatch) extra.note ??= noteMatch[1];
+    else extra.caption ??= captionMatch![1];
+    consumed.add(i);
+  }
+
+  if (consumed.size > 0) {
+    mdast.children = top.filter((_, i) => !consumed.has(i));
+  }
+}
+
+function isImageOnly(node: MdastParagraph): boolean {
+  return getImageOnly(node) !== null;
+}
+function getImageOnly(node: MdastParagraph): Image | null {
+  const meaningful = (node.children ?? []).filter(
+    (c) => !(c.type === "text" && c.value.trim() === ""),
+  );
+  if (meaningful.length === 1 && meaningful[0].type === "image") {
+    return meaningful[0] as Image;
+  }
+  return null;
+}
+
+function tryBuildFigure(node: MdastParagraph, ctx: TransformContext): BodyElement | null {
+  const img = getImageOnly(node);
+  if (!img) return null;
+
+  const payload = loadImagePayload(img, ctx);
+  if (!payload) return null;
+
+  ctx.figureCount++;
+  const extra = node as unknown as Record<string, unknown>;
+  return {
+    type: "figure",
+    number: ctx.figureCount,
+    caption: (extra.caption as string | undefined) ?? img.title ?? img.alt ?? undefined,
+    note: extra.note as string | undefined,
+    image: payload,
+  };
+}
+
+function loadImagePayload(img: Image, ctx: TransformContext): ImagePayload | null {
+  try {
+    return loadImage(img.url, ctx.baseDir);
+  } catch (err) {
+    throw new Error(
+      `Failed to load image "${img.url}": ${err instanceof Error ? err.message : err}`,
+      { cause: err },
+    );
+  }
+}
+
+function imagePlaceholder(img: Image): Run[] {
+  const label = img.title ?? img.alt ?? img.url;
+  return [{ text: `[Image: ${label}]` }];
+}
+
+// --- Tables ---
+
+function buildTableElement(node: MdastTable, ctx: TransformContext): BodyElement {
+  const ctxExtra = node as unknown as Record<string, unknown>;
+  const rows = (node.children as MdastTableRow[]).map((row) =>
+    (row.children as MdastTableCell[]).map(
+      (cell): TableCellRuns => processInline(cell, ctx),
+    ),
+  );
+  const [header = [], ...rest] = rows;
+
+  ctx.tableCount++;
+  return {
+    type: "table",
+    number: ctx.tableCount,
+    caption: ctxExtra.caption as string | undefined,
+    note: ctxExtra.note as string | undefined,
+    header,
+    rows: rest,
   };
 }
 
@@ -136,7 +333,9 @@ function mapHeadingLevel(mdDepth: number): 1 | 2 | 3 | 4 | 5 {
   return 5;
 }
 
-function extractText(node: Heading | PhrasingContent): string {
+type TextLike = Heading | MdastParagraph | PhrasingContent;
+
+function extractText(node: TextLike): string {
   if (node.type === "text") return (node as Text).value;
   if ("children" in node && node.children) {
     return (node.children as PhrasingContent[])
@@ -149,24 +348,30 @@ function extractText(node: Heading | PhrasingContent): string {
 
 function processInline(
   node: { children?: PhrasingContent[] },
-  references: Record<string, ReferenceEntry>,
+  ctx: TransformContext,
 ): Run[] {
   const runs: Run[] = [];
 
   for (const child of node.children ?? []) {
     if (child.type === "text") {
-      const textRuns = expandCitations(child.value, references);
+      const textRuns = expandCitations(child.value, ctx.references);
       runs.push(...textRuns);
     } else if (child.type === "strong") {
-      const inner = processInline(child, references).map((r) => ({
+      const inner = processInline(child, ctx).map((r) => ({
         ...r,
         bold: true,
       }));
       runs.push(...inner);
     } else if (child.type === "emphasis") {
-      const inner = processInline(child, references).map((r) => ({
+      const inner = processInline(child, ctx).map((r) => ({
         ...r,
         italic: true,
+      }));
+      runs.push(...inner);
+    } else if (child.type === "delete") {
+      const inner = processInline(child, ctx).map((r) => ({
+        ...r,
+        strike: true,
       }));
       runs.push(...inner);
     } else if (child.type === "link") {
@@ -180,6 +385,22 @@ function processInline(
       runs.push({ text: child.value });
     } else if (child.type === "break") {
       runs.push({ text: "\n" });
+    } else if (child.type === "footnoteReference") {
+      const id = ctx.footnoteIds.get(child.identifier);
+      if (id !== undefined) {
+        runs.push({ text: "", footnoteId: id });
+      } else {
+        // Unreferenced footnote definition — keep the marker visible as text
+        runs.push({ text: `[^${child.identifier}]` });
+      }
+    } else if (child.type === "image") {
+      const img = child as Image;
+      const payload = loadImagePayload(img, ctx);
+      if (payload) {
+        runs.push({ text: "", image: payload });
+      } else {
+        runs.push(...imagePlaceholder(img));
+      }
     }
   }
 
@@ -632,13 +853,18 @@ function ordinal(n: number): string {
 
 function processBlockChildren(
   node: { children: RootContent[] },
-  references: Record<string, ReferenceEntry>,
+  ctx: TransformContext,
 ): BodyElement[] {
   const elements: BodyElement[] = [];
 
   for (const child of node.children) {
     if (child.type === "paragraph") {
-      const runs = processInline(child, references);
+      const figure = tryBuildFigure(child, ctx);
+      if (figure) {
+        elements.push(figure);
+        continue;
+      }
+      const runs = processInline(child, ctx);
       elements.push({ type: "paragraph", runs });
     } else if (child.type === "heading") {
       elements.push({
@@ -647,12 +873,10 @@ function processBlockChildren(
         text: extractText(child),
       });
     } else if (child.type === "blockquote") {
-      const children = processBlockChildren(child, references);
+      const children = processBlockChildren(child, ctx);
       elements.push({ type: "block_quote", children });
     } else if (child.type === "list") {
-      const items = child.children.map((li: ListItem) =>
-        processBlockChildren(li, references),
-      );
+      const items = child.children.map((li: ListItem) => processBlockChildren(li, ctx));
       if (child.ordered) {
         elements.push({
           type: "ordered_list",
@@ -664,6 +888,10 @@ function processBlockChildren(
       }
     } else if (child.type === "thematicBreak") {
       elements.push({ type: "page_break" });
+    } else if (child.type === "table") {
+      elements.push(buildTableElement(child as MdastTable, ctx));
+    } else if (child.type === "code") {
+      elements.push({ type: "code_block", text: (child as Code).value });
     }
   }
 

@@ -11,6 +11,13 @@ import {
   TabStopPosition,
   Packer,
   PageBreak,
+  Table,
+  TableRow,
+  TableCell,
+  WidthType,
+  BorderStyle,
+  ImageRun,
+  FootnoteReferenceRun,
 } from "docx";
 import type { ISectionOptions } from "docx";
 import type {
@@ -22,10 +29,18 @@ import type {
   BlockQuoteElement,
   BulletListElement,
   OrderedListElement,
+  TableElement,
+  FigureElement,
+  CodeBlockElement,
   Run,
   FormattedReference,
 } from "./types.js";
-import { APA, normalParagraphSpacing, referenceParagraphStyle } from "./styles.js";
+import {
+  APA,
+  normalParagraphSpacing,
+  singleParagraphSpacing,
+  referenceParagraphStyle,
+} from "./styles.js";
 
 export async function renderToDocx(model: SemanticModel): Promise<Buffer> {
   const doc = createDocument(model);
@@ -38,6 +53,7 @@ function createDocument(model: SemanticModel): Document {
   const bodySection = createBodySection(model, isProfessional);
 
   return new Document({
+    footnotes: createFootnotes(model),
     styles: {
       default: {
         document: {
@@ -47,6 +63,30 @@ function createDocument(model: SemanticModel): Document {
       },
     },
     sections: [titlePageSection, bodySection],
+  });
+}
+
+function createFootnotes(model: SemanticModel): {
+  [id: number]: { children: Paragraph[] };
+} {
+  const footnotes: { [id: number]: { children: Paragraph[] } } = {};
+  for (const note of model.footnotes) {
+    const children = note.content
+      .filter((el) => el.type === "paragraph")
+      .map((el) => renderFootnoteParagraph(el as ParagraphElement));
+    if (children.length > 0) {
+      footnotes[note.id] = { children };
+    }
+  }
+  return footnotes;
+}
+
+function renderFootnoteParagraph(element: ParagraphElement): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.LEFT,
+    spacing: normalParagraphSpacing(),
+    indent: { firstLine: APA.FIRST_LINE_INDENT },
+    children: element.runs.map((r) => runToChild(r)),
   });
 }
 
@@ -274,7 +314,7 @@ function createBodySection(
   isProfessional: boolean,
 ): ISectionOptions {
   const tp = model.titlePage;
-  const children: Paragraph[] = [];
+  const children: (Paragraph | Table)[] = [];
 
   children.push(
     new Paragraph({
@@ -352,7 +392,7 @@ function createRunningHeader(isProfessional: boolean, runningHead?: string): Hea
   });
 }
 
-function renderBodyElement(element: BodyElement): Paragraph[] {
+function renderBodyElement(element: BodyElement): (Paragraph | Table)[] {
   switch (element.type) {
     case "heading":
       return [renderHeading(element)];
@@ -361,9 +401,15 @@ function renderBodyElement(element: BodyElement): Paragraph[] {
     case "block_quote":
       return renderBlockQuote(element);
     case "bullet_list":
-      return renderBulletList(element);
+      return renderBulletList(element, 0);
     case "ordered_list":
-      return renderOrderedList(element);
+      return renderOrderedList(element, 0);
+    case "table":
+      return renderTable(element);
+    case "figure":
+      return renderFigure(element);
+    case "code_block":
+      return renderCodeBlock(element);
     case "page_break":
       return [new Paragraph({ children: [new PageBreak()] })];
   }
@@ -445,7 +491,7 @@ function renderParagraph(element: ParagraphElement): Paragraph {
     alignment: AlignmentType.LEFT,
     spacing: normalParagraphSpacing(),
     indent: { firstLine: APA.FIRST_LINE_INDENT },
-    children: element.runs.map((r) => runToTextRun(r)),
+    children: element.runs.map((r) => runToChild(r)),
   });
 }
 
@@ -458,7 +504,7 @@ function renderBlockQuote(element: BlockQuoteElement): Paragraph[] {
           alignment: AlignmentType.LEFT,
           spacing: normalParagraphSpacing(),
           indent: { left: APA.BLOCK_QUOTE_INDENT },
-          children: child.runs.map((r) => runToTextRun(r)),
+          children: child.runs.map((r) => runToChild(r)),
         }),
       );
     }
@@ -466,50 +512,69 @@ function renderBlockQuote(element: BlockQuoteElement): Paragraph[] {
   return paragraphs;
 }
 
-function renderBulletList(element: BulletListElement): Paragraph[] {
-  const paragraphs: Paragraph[] = [];
-  for (const item of element.items) {
-    const runs: TextRun[] = [];
-    runs.push(new TextRun({ text: "• ", font: APA.FONT, size: APA.FONT_SIZE }));
-    for (const child of item) {
-      if (child.type === "paragraph") {
-        runs.push(...child.runs.map((r) => runToTextRun(r)));
-      }
-    }
-    paragraphs.push(
-      new Paragraph({
-        spacing: normalParagraphSpacing(),
-        indent: { left: APA.FIRST_LINE_INDENT },
-        children: runs,
-      }),
-    );
-  }
-  return paragraphs;
+function renderBulletList(
+  element: BulletListElement,
+  depth: number,
+): (Paragraph | Table)[] {
+  return renderListItems(element.items, depth, () => "• ");
 }
 
-function renderOrderedList(element: OrderedListElement): Paragraph[] {
-  const paragraphs: Paragraph[] = [];
+function renderOrderedList(
+  element: OrderedListElement,
+  depth: number,
+): (Paragraph | Table)[] {
   const start = element.start ?? 1;
-  for (let i = 0; i < element.items.length; i++) {
-    const item = element.items[i];
-    const runs: TextRun[] = [];
-    runs.push(
-      new TextRun({ text: `${start + i}. `, font: APA.FONT, size: APA.FONT_SIZE }),
-    );
-    for (const child of item) {
+  return renderListItems(element.items, depth, (i) => `${start + i}. `);
+}
+
+// APA 6.49–6.52: the bullet/numeral replaces the first-line indent (0.5"), so
+// wrapped lines return flush to the margin; each nesting level shifts right 0.25".
+function renderListItems(
+  items: BodyElement[][],
+  depth: number,
+  marker: (index: number) => string,
+): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
+  items.forEach((item, idx) => {
+    item.forEach((child, j) => {
       if (child.type === "paragraph") {
-        runs.push(...child.runs.map((r) => runToTextRun(r)));
+        out.push(renderListItemParagraph(child, depth, j === 0 ? marker(idx) : ""));
+      } else if (child.type === "bullet_list") {
+        out.push(...renderBulletList(child, depth + 1));
+      } else if (child.type === "ordered_list") {
+        out.push(...renderOrderedList(child, depth + 1));
+      } else {
+        out.push(...renderBodyElement(child));
       }
-    }
-    paragraphs.push(
-      new Paragraph({
-        spacing: normalParagraphSpacing(),
-        indent: { left: APA.FIRST_LINE_INDENT },
-        children: runs,
-      }),
-    );
-  }
-  return paragraphs;
+    });
+  });
+  return out;
+}
+
+function listItemIndent(depth: number) {
+  return {
+    left: APA.LIST_STEP * depth,
+    firstLine: APA.FIRST_LINE_INDENT,
+  };
+}
+
+function renderListItemParagraph(
+  element: ParagraphElement,
+  depth: number,
+  prefix: string,
+): Paragraph {
+  const children = prefix
+    ? [
+        new TextRun({ text: prefix, font: APA.FONT, size: APA.FONT_SIZE }),
+        ...element.runs.map((r) => runToChild(r)),
+      ]
+    : element.runs.map((r) => runToChild(r));
+  return new Paragraph({
+    alignment: AlignmentType.LEFT,
+    spacing: normalParagraphSpacing(),
+    indent: listItemIndent(depth),
+    children,
+  });
 }
 
 function renderReferences(references: FormattedReference[]): Paragraph[] {
@@ -545,12 +610,225 @@ function renderReferences(references: FormattedReference[]): Paragraph[] {
   return paragraphs;
 }
 
+// APA 7.11–7.21: "Table N" label bold above, italic title below it, table with
+// horizontal borders only (top, below header, bottom), no vertical lines.
+const APA_BORDER = { style: BorderStyle.SINGLE, size: 4, color: "000000" };
+const NO_BORDER = { style: BorderStyle.NONE, size: 0, color: "auto" };
+
+function renderTable(element: TableElement): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
+
+  out.push(
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: normalParagraphSpacing(),
+      children: [
+        new TextRun({
+          text: `Table ${element.number}`,
+          bold: true,
+          font: APA.FONT,
+          size: APA.FONT_SIZE,
+        }),
+      ],
+    }),
+  );
+
+  if (element.caption) {
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: normalParagraphSpacing(),
+        children: [
+          new TextRun({
+            text: element.caption,
+            italics: true,
+            font: APA.FONT,
+            size: APA.FONT_SIZE,
+          }),
+        ],
+      }),
+    );
+  }
+
+  const colCount = Math.max(
+    element.header.length,
+    ...element.rows.map((r) => r.length),
+    1,
+  );
+  const colWidth = { size: 100 / colCount, type: WidthType.PERCENTAGE };
+
+  const headerRow = new TableRow({
+    tableHeader: true,
+    children: renderRowCells(element.header, colCount, colWidth, true),
+  });
+  const bodyRows = element.rows.map(
+    (row) => new TableRow({ children: renderRowCells(row, colCount, colWidth, false) }),
+  );
+
+  out.push(
+    new Table({
+      width: { size: 100, type: WidthType.PERCENTAGE },
+      borders: {
+        top: APA_BORDER,
+        bottom: APA_BORDER,
+        left: NO_BORDER,
+        right: NO_BORDER,
+        insideHorizontal: NO_BORDER,
+        insideVertical: NO_BORDER,
+      },
+      rows: [headerRow, ...bodyRows],
+    }),
+  );
+
+  if (element.note) {
+    out.push(renderNoteParagraph(element.note));
+  }
+
+  return out;
+}
+
+function renderRowCells(
+  cells: Run[][],
+  colCount: number,
+  colWidth: { size: number; type: typeof WidthType.PERCENTAGE },
+  isHeader: boolean,
+): TableCell[] {
+  const row: TableCell[] = [];
+  for (let i = 0; i < colCount; i++) {
+    const cellRuns = cells[i] ?? [];
+    row.push(
+      new TableCell({
+        width: colWidth,
+        ...(isHeader ? { borders: { bottom: APA_BORDER } } : {}),
+        children: [
+          new Paragraph({
+            alignment: isHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
+            spacing: singleParagraphSpacing(),
+            children: cellRuns.map((r) => runToChild(r)),
+          }),
+        ],
+      }),
+    );
+  }
+  return row;
+}
+
+// APA 7.28–7.33: "Figure N" label bold, italic caption below, image, optional note.
+function renderFigure(element: FigureElement): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
+
+  out.push(
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: normalParagraphSpacing(),
+      children: [
+        new TextRun({
+          text: `Figure ${element.number}`,
+          bold: true,
+          font: APA.FONT,
+          size: APA.FONT_SIZE,
+        }),
+      ],
+    }),
+  );
+
+  if (element.caption) {
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: normalParagraphSpacing(),
+        children: [
+          new TextRun({
+            text: element.caption,
+            italics: true,
+            font: APA.FONT,
+            size: APA.FONT_SIZE,
+          }),
+        ],
+      }),
+    );
+  }
+
+  out.push(
+    new Paragraph({
+      alignment: AlignmentType.LEFT,
+      spacing: singleParagraphSpacing(),
+      children: [
+        new ImageRun({
+          type: element.image.type,
+          data: element.image.data,
+          transformation: {
+            width: element.image.width,
+            height: element.image.height,
+          },
+        }),
+      ],
+    }),
+  );
+
+  if (element.note) {
+    out.push(renderNoteParagraph(element.note));
+  }
+
+  return out;
+}
+
+function renderNoteParagraph(note: string): Paragraph {
+  return new Paragraph({
+    alignment: AlignmentType.LEFT,
+    spacing: normalParagraphSpacing(),
+    children: [
+      new TextRun({
+        text: "Note. ",
+        italics: true,
+        font: APA.FONT,
+        size: APA.FONT_SIZE,
+      }),
+      new TextRun({ text: note, font: APA.FONT, size: APA.FONT_SIZE }),
+    ],
+  });
+}
+
+// APA 8.28/code: monospace font, no first-line indent, single spacing per line.
+function renderCodeBlock(element: CodeBlockElement): Paragraph[] {
+  return element.text.split("\n").map(
+    (line) =>
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: singleParagraphSpacing(),
+        indent: { left: APA.FIRST_LINE_INDENT },
+        children: [
+          new TextRun({
+            text: line.length > 0 ? line : " ",
+            font: APA.CODE_FONT,
+            size: APA.CODE_FONT_SIZE,
+          }),
+        ],
+      }),
+  );
+}
+
 function runToTextRun(run: Run): TextRun {
   return new TextRun({
     text: run.text,
     bold: run.bold,
     italics: run.italic,
+    strike: run.strike,
     font: APA.FONT,
     size: APA.FONT_SIZE,
   });
+}
+
+function runToChild(run: Run): TextRun | ImageRun | FootnoteReferenceRun {
+  if (run.image) {
+    return new ImageRun({
+      type: run.image.type,
+      data: run.image.data,
+      transformation: { width: run.image.width, height: run.image.height },
+    });
+  }
+  if (run.footnoteId !== undefined) {
+    return new FootnoteReferenceRun(run.footnoteId);
+  }
+  return runToTextRun(run);
 }

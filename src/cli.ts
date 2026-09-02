@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { parseMarkdown } from "./parse.js";
 import {
   validateFrontmatter,
@@ -57,7 +57,7 @@ export async function main(args: string[]): Promise<void> {
     }
   }
 
-  const model = transform(parsed);
+  const model = transform(parsed, { baseDir: dirname(inputPath) });
   const buffer = await renderToDocx(model);
 
   writeFileSync(outputPath, buffer);

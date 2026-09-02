@@ -14,9 +14,13 @@ src/
 ├── transform.ts    # mdast → SemanticModel, citation resolution, reference formatting
 ├── render.ts        # SemanticModel → docx.Document (APA styles)
 ├── styles.ts       # APA constants (margins, fonts, spacing, indents)
+├── image.ts        # Image loading + header-parsed dimensions (PNG/JPEG/GIF/BMP)
 └── types.ts         # All TypeScript interfaces
 tests/
-└── sample.md       # Example input with full frontmatter + citations
+├── sample.md       # Example input with full frontmatter + citations
+├── fixtures/       # Test images (figure.png)
+├── transform.test.ts
+└── render.test.ts
 ```
 
 ## WHERE TO LOOK
@@ -30,6 +34,8 @@ tests/
 | Change validation rules | `validate.ts` | `validateFrontmatter()`, `validateReferences()`, `validateCitations()` |
 | Change title page layout | `render.ts` | `createTitlePageSection()` |
 | Change heading styles | `render.ts` | `getHeadingStyle()`, `renderHeading()` |
+| Change table/figure format | `render.ts` + `transform.ts` | `renderTable()`, `renderFigure()`, `attachCaptions()` |
+| Change list indentation | `render.ts` + `styles.ts` | `renderListItems()`, `APA.LIST_INDENT`, `APA.LIST_HANGING` |
 
 ## CODE MAP
 
@@ -39,8 +45,11 @@ tests/
 | `ReferenceEntry` | Union | `types.ts` | 8 discriminated reference types (journal_article, book, etc.) |
 | `SemanticModel` | Interface | `types.ts` | IR between transform and render — titlePage, body, references |
 | `BodyElement` | Union | `types.ts` | heading, paragraph, block_quote, bullet_list, ordered_list, page_break |
+| `BodyElement` | Union | `types.ts` | heading, paragraph, block_quote, bullet_list, ordered_list, table, figure, code_block, page_break |
 | `FormattedReference` | Interface | `types.ts` | Pre-formatted reference with runs + sortKey |
-| `Run` | Interface | `types.ts` | Text run with bold/italic flags — rendering primitive |
+| `Run` | Interface | `types.ts` | Text run with bold/italic/strike/footnoteId/image — rendering primitive |
+| `ImagePayload` | Interface | `types.ts` | Embedded image: buffer, type, display size in px (96 dpi) |
+| `loadImage()` | Function | `image.ts` | File → ImagePayload; sizes scaled to ≤6.5in content width |
 | `APA` | Const object | `styles.ts` | All APA 7th formatting constants (margins, fonts, spacing in twips) |
 | `parseMarkdown()` | Function | `parse.ts` | Raw string → `{ frontmatter, mdast }` |
 | `transform()` | Function | `transform.ts` | ParsedDocument → SemanticModel (citation expansion, reference formatting) |
@@ -48,6 +57,18 @@ tests/
 | `validateReferences()` | Function | `validate.ts` | Per-type reference validation — required fields for each ref type |
 | `validateCitations()` | Function | `validate.ts` | Cross-check cited keys vs defined references |
 | `renderToDocx()` | Function | `render.ts` | SemanticModel → Buffer (async) |
+
+## SUPPORTED MARKDOWN
+
+- Headings H1–H5 → APA levels 1–5; `---` → page break
+- Bold/italic/strikethrough/inline code; links render as "text (url)"
+- Blockquotes (0.5" left indent); bullet/numbered lists (bullet/numeral replaces the 0.5" first-line indent, wrapped lines flush to the margin, +0.25" per nesting level; nested lists and multi-paragraph items supported)
+- GFM tables → APA tables: bold "Table N" label, italic caption, top/header-bottom/bottom borders only, header centered, single-spaced cells
+- Image-only paragraphs → APA figures: bold "Figure N", italic caption, embedded image; local PNG/JPEG/GIF/BMP only (remote URLs fall back to `[Image: ...]` placeholder)
+- GFM footnotes (`[^id]` + definition) → real Word footnotes (docx `footnotes` option + `FootnoteReferenceRun`), numbered by first-reference order
+- Code fences → Courier New 10pt, single-spaced lines
+- Table/figure caption: a `: caption` line adjacent to the table/image; note: a `Note: ...` line adjacent (consumed from the body; see `attachCaptions()`)
+- Citations: `@key`, `[@key]`, `[@k1; @k2]`, `@key[locator]`
 
 ## CONVENTIONS
 
@@ -84,6 +105,9 @@ npm run build                          # Compile TypeScript
 npm run lint                           # Type-check without emit
 npm run test                           # Run vitest
 ```
+
+- **visit() and container nodes**: When handling `blockquote`, `list`, `table`, or `footnoteDefinition` in transform's main visit, return `SKIP` — children were consumed by the handler; otherwise visit descends and duplicates their paragraphs.
+- **Footnote marker runs** have `text: ""` plus `footnoteId`; `runToChild()` (not `runToTextRun()`) must be used anywhere a Run can become a footnote/image.
 
 ## NOTES
 

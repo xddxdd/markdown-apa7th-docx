@@ -74,6 +74,51 @@ Previous research [@smith2023; @jones2024] has demonstrated...
 
 `journal_article`, `book`, `edited_book`, `book_chapter`, `web_page`, `conference_presentation`, `dissertation`, `technical_report`
 
+### Tables
+
+GFM pipe tables are rendered as APA tables (bold "Table N" label, italic title, horizontal borders only). Add an italic caption with a `: ...` line before or after the table, and a note with a `Note: ...` line:
+
+```markdown
+Table 1 summarizes the results.
+
+: Descriptive statistics by condition
+
+| Measure | Deprived | Control |
+| ------- | -------- | ------- |
+| Attention | 62.4 | 96.1 |
+
+Note: Scores are means across 60 participants.
+```
+
+### Figures
+
+An image alone in a paragraph becomes an APA figure (bold "Figure N" label, italic caption, embedded image). Local images are resolved relative to the input file; PNG, JPEG, GIF, and BMP are supported:
+
+```markdown
+![Mean scores by condition](figures/scores.png)
+
+: Mean scores by experimental condition
+```
+
+### Footnotes
+
+GFM footnotes become real Word footnotes at the bottom of the page:
+
+```markdown
+Sleep deprivation impaired attention.[^1]
+
+[^1]: The deprivation period began at 08:00.
+```
+
+### Other Markdown
+
+- Headings map 1:1 to APA heading levels 1–5
+- `---` creates a page break
+- `> blockquote` renders as an indented APA block quote
+- Bullet and numbered lists: bullet/numeral replaces the 0.5" first-line indent, wrapped lines flush to the margin, nested levels +0.25"
+- ```` ``` ```` code fences render in Courier New, 10pt
+- `~~strikethrough~~`, `**bold**`, `*italic*`, and inline code are supported
+
 ### Paper Types
 
 Set `paper_type` to `student` (default) or `professional` in frontmatter. Student papers include course, instructor, and date; professional papers include a running head.

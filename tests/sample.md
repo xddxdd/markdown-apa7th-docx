@@ -70,8 +70,45 @@ Participants were randomly assigned to either a sleep-deprived condition (24 hou
 
 # Results
 
-Performance differed significantly between groups [@smith2023; @brown2022]. The sleep-deprived group showed a 35% reduction in attention scores and a 28% decline in working memory capacity.
+Performance differed significantly between groups [@smith2023; @brown2022]. The sleep-deprived group showed a 35% reduction in attention scores and a 28% decline in working memory capacity.[^method-note]
+
+Table 1 summarizes the descriptive statistics for both groups.
+
+: Descriptive statistics by experimental condition
+
+| Measure | Sleep-deprived | Control |
+| ------- | -------------- | ------- |
+| Attention | 62.4 | 96.1 |
+| Working memory | 11.2 | 15.6 |
+| Decision accuracy | 0.71 | 0.89 |
+
+Note: Scores are means across 60 participants per condition.
+
+The mean attention scores for both conditions are shown in the figure below.
+
+![Mean attention scores by condition](fixtures/figure.png)
+
+: Mean attention scores by experimental condition
+
+The analysis pipeline used for scoring is reproduced below.
+
+```
+import pandas as pd
+scores = pd.read_csv("scores.csv")
+print(scores.groupby("condition").mean())
+```
+
+The ~~preliminary~~ final analyses confirmed all three hypotheses. Study materials included the following:
+
+- Attention battery (three subtests)
+- Working memory span tasks
+  - Digit span forward
+  - Digit span backward
+    - Complex span with arithmetic loading
+- Decision-making scenarios
 
 # Discussion
 
 These findings align with prior work on sleep and cognition (@smith2023; @jones2024). The observed impairments in attention and working memory are consistent with the guidelines outlined by @apa2020.
+
+[^method-note]: The 24-hour deprivation period began at 08:00 on the day of testing, following @jones2024. Participants remained in the laboratory throughout.

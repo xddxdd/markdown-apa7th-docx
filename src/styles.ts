@@ -13,6 +13,10 @@ export const APA = {
   RUNNING_HEAD_MAX: 50,
   ABSTRACT_MAX_WORDS: 250,
   PAGE_WIDTH_CONTENT: convertInchesToTwip(6.5), // 8.5" - 2" margins
+  SINGLE_LINE_SPACING: 240,
+  CODE_FONT: "Courier New",
+  CODE_FONT_SIZE: 20, // 10pt in half-points
+  LIST_STEP: convertInchesToTwip(0.25), // each nesting level shifts right 0.25"
 } as const;
 
 export function normalParagraphSpacing(): {
@@ -22,6 +26,18 @@ export function normalParagraphSpacing(): {
 } {
   return {
     line: APA.LINE_SPACING,
+    before: APA.SPACING_BEFORE,
+    after: APA.SPACING_AFTER,
+  };
+}
+
+export function singleParagraphSpacing(): {
+  line: number;
+  before: number;
+  after: number;
+} {
+  return {
+    line: APA.SINGLE_LINE_SPACING,
     before: APA.SPACING_BEFORE,
     after: APA.SPACING_AFTER,
   };

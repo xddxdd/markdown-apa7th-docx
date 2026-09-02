@@ -120,6 +120,20 @@ export interface Run {
   text: string;
   bold?: boolean;
   italic?: boolean;
+  strike?: boolean;
+  /** When set, this run renders as a footnote reference marker instead of text. */
+  footnoteId?: number;
+  /** When set, this run renders as an embedded image instead of text. */
+  image?: ImagePayload;
+}
+
+// --- Embedded images ---
+
+export interface ImagePayload {
+  data: Buffer;
+  type: "png" | "jpg" | "gif" | "bmp";
+  width: number; // display width in px (96 dpi assumed)
+  height: number;
 }
 
 export interface HeadingElement {
@@ -153,12 +167,45 @@ export interface PageBreakElement {
   type: "page_break";
 }
 
+// Cell = one paragraph of runs
+export type TableCellRuns = Run[];
+
+export interface TableElement {
+  type: "table";
+  number: number; // sequential "Table N" label
+  caption?: string; // italic title from a ": caption" line after the table
+  note?: string; // from a "Note: ..." line after the table
+  header: TableCellRuns[];
+  rows: TableCellRuns[][];
+}
+
+export interface FigureElement {
+  type: "figure";
+  number: number; // sequential "Figure N" label
+  caption?: string;
+  note?: string;
+  image: ImagePayload;
+}
+
+export interface CodeBlockElement {
+  type: "code_block";
+  text: string;
+}
+
+export interface FootnoteNote {
+  id: number; // matches Run.footnoteId
+  content: BodyElement[];
+}
+
 export type BodyElement =
   | HeadingElement
   | ParagraphElement
   | BlockQuoteElement
   | BulletListElement
   | OrderedListElement
+  | TableElement
+  | FigureElement
+  | CodeBlockElement
   | PageBreakElement;
 
 // --- Citation types ---
@@ -187,6 +234,7 @@ export interface SemanticModel {
   abstract?: AbstractContent;
   body: BodyElement[];
   references: FormattedReference[];
+  footnotes: FootnoteNote[];
 }
 
 export interface TitlePageContent {
