@@ -418,9 +418,13 @@ function renderBodyElement(element: BodyElement): (Paragraph | Table)[] {
 function renderHeading(element: HeadingElement): Paragraph {
   const style = getHeadingStyle(element.level);
 
+  // outlineLevel exposes the heading to Word's navigation pane
+  const props = { outlineLevel: element.level - 1 };
+
   // APA Level 4/5: indented, bold, ends with period, run-in heading
   if (element.level === 4 || element.level === 5) {
     return new Paragraph({
+      ...props,
       alignment: style.alignment,
       spacing: style.spacing,
       indent: style.indent,
@@ -437,6 +441,7 @@ function renderHeading(element: HeadingElement): Paragraph {
   }
 
   return new Paragraph({
+    ...props,
     alignment: style.alignment,
     spacing: style.spacing,
     children: [
@@ -495,36 +500,50 @@ function renderParagraph(element: ParagraphElement): Paragraph {
   });
 }
 
-function renderBlockQuote(element: BlockQuoteElement): Paragraph[] {
-  const paragraphs: Paragraph[] = [];
+function renderBlockQuote(
+  element: BlockQuoteElement,
+  baseIndent: number = APA.BLOCK_QUOTE_INDENT,
+): (Paragraph | Table)[] {
+  const out: (Paragraph | Table)[] = [];
   for (const child of element.children) {
     if (child.type === "paragraph") {
-      paragraphs.push(
+      out.push(
         new Paragraph({
           alignment: AlignmentType.LEFT,
           spacing: normalParagraphSpacing(),
-          indent: { left: APA.BLOCK_QUOTE_INDENT },
+          indent: { left: baseIndent },
           children: child.runs.map((r) => runToChild(r)),
         }),
       );
+    } else if (child.type === "block_quote") {
+      // Nested quote: each level indents another 0.5"
+      out.push(...renderBlockQuote(child, baseIndent + APA.BLOCK_QUOTE_INDENT));
+    } else if (child.type === "bullet_list") {
+      out.push(...renderBulletList(child, 0, baseIndent));
+    } else if (child.type === "ordered_list") {
+      out.push(...renderOrderedList(child, 0, baseIndent));
+    } else {
+      out.push(...renderBodyElement(child));
     }
   }
-  return paragraphs;
+  return out;
 }
 
 function renderBulletList(
   element: BulletListElement,
   depth: number,
+  baseLeft = 0,
 ): (Paragraph | Table)[] {
-  return renderListItems(element.items, depth, () => "• ");
+  return renderListItems(element.items, depth, () => "• ", baseLeft);
 }
 
 function renderOrderedList(
   element: OrderedListElement,
   depth: number,
+  baseLeft = 0,
 ): (Paragraph | Table)[] {
   const start = element.start ?? 1;
-  return renderListItems(element.items, depth, (i) => `${start + i}. `);
+  return renderListItems(element.items, depth, (i) => `${start + i}. `, baseLeft);
 }
 
 // APA 6.49–6.52: the bullet/numeral replaces the first-line indent (0.5"), so
@@ -533,16 +552,19 @@ function renderListItems(
   items: BodyElement[][],
   depth: number,
   marker: (index: number) => string,
+  baseLeft = 0,
 ): (Paragraph | Table)[] {
   const out: (Paragraph | Table)[] = [];
   items.forEach((item, idx) => {
     item.forEach((child, j) => {
       if (child.type === "paragraph") {
-        out.push(renderListItemParagraph(child, depth, j === 0 ? marker(idx) : ""));
+        out.push(
+          renderListItemParagraph(child, depth, j === 0 ? marker(idx) : "", baseLeft),
+        );
       } else if (child.type === "bullet_list") {
-        out.push(...renderBulletList(child, depth + 1));
+        out.push(...renderBulletList(child, depth + 1, baseLeft));
       } else if (child.type === "ordered_list") {
-        out.push(...renderOrderedList(child, depth + 1));
+        out.push(...renderOrderedList(child, depth + 1, baseLeft));
       } else {
         out.push(...renderBodyElement(child));
       }
@@ -551,9 +573,9 @@ function renderListItems(
   return out;
 }
 
-function listItemIndent(depth: number) {
+function listItemIndent(depth: number, baseLeft = 0) {
   return {
-    left: APA.LIST_STEP * depth,
+    left: baseLeft + APA.LIST_STEP * depth,
     firstLine: APA.FIRST_LINE_INDENT,
   };
 }
@@ -562,6 +584,7 @@ function renderListItemParagraph(
   element: ParagraphElement,
   depth: number,
   prefix: string,
+  baseLeft = 0,
 ): Paragraph {
   const children = prefix
     ? [
@@ -572,7 +595,7 @@ function renderListItemParagraph(
   return new Paragraph({
     alignment: AlignmentType.LEFT,
     spacing: normalParagraphSpacing(),
-    indent: listItemIndent(depth),
+    indent: listItemIndent(depth, baseLeft),
     children,
   });
 }
@@ -655,14 +678,23 @@ function renderTable(element: TableElement): (Paragraph | Table)[] {
     ...element.rows.map((r) => r.length),
     1,
   );
-  const colWidth = { size: 100 / colCount, type: WidthType.PERCENTAGE };
+  // Even percentage widths; the last column absorbs rounding remainder.
+  const evenPct = Math.round((100 / colCount) * 100) / 100;
+  const widths = Array.from({ length: colCount }, (_, i) =>
+    i === colCount - 1
+      ? Math.round((100 - evenPct * (colCount - 1)) * 100) / 100
+      : evenPct,
+  );
 
   const headerRow = new TableRow({
     tableHeader: true,
-    children: renderRowCells(element.header, colCount, colWidth, true),
+    children: renderRowCells(element.header, colCount, widths, true),
   });
   const bodyRows = element.rows.map(
-    (row) => new TableRow({ children: renderRowCells(row, colCount, colWidth, false) }),
+    (row) =>
+      new TableRow({
+        children: renderRowCells(row, colCount, widths, false, element.align),
+      }),
   );
 
   out.push(
@@ -690,19 +722,29 @@ function renderTable(element: TableElement): (Paragraph | Table)[] {
 function renderRowCells(
   cells: Run[][],
   colCount: number,
-  colWidth: { size: number; type: typeof WidthType.PERCENTAGE },
+  widths: number[],
   isHeader: boolean,
+  align?: ("left" | "center" | "right" | null)[],
 ): TableCell[] {
   const row: TableCell[] = [];
   for (let i = 0; i < colCount; i++) {
     const cellRuns = cells[i] ?? [];
+    // Header cells stay centered (APA 7.16); body cells honor the GFM
+    // delimiter-row alignment when given.
+    const alignment = isHeader
+      ? AlignmentType.CENTER
+      : align?.[i] === "center"
+        ? AlignmentType.CENTER
+        : align?.[i] === "right"
+          ? AlignmentType.RIGHT
+          : AlignmentType.LEFT;
     row.push(
       new TableCell({
-        width: colWidth,
+        width: { size: widths[i], type: WidthType.PERCENTAGE },
         ...(isHeader ? { borders: { bottom: APA_BORDER } } : {}),
         children: [
           new Paragraph({
-            alignment: isHeader ? AlignmentType.CENTER : AlignmentType.LEFT,
+            alignment,
             spacing: singleParagraphSpacing(),
             children: cellRuns.map((r) => runToChild(r)),
           }),
@@ -749,22 +791,38 @@ function renderFigure(element: FigureElement): (Paragraph | Table)[] {
     );
   }
 
-  out.push(
-    new Paragraph({
-      alignment: AlignmentType.LEFT,
-      spacing: singleParagraphSpacing(),
-      children: [
-        new ImageRun({
-          type: element.image.type,
-          data: element.image.data,
-          transformation: {
-            width: element.image.width,
-            height: element.image.height,
-          },
-        }),
-      ],
-    }),
-  );
+  if (element.placeholder) {
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: singleParagraphSpacing(),
+        children: [
+          new TextRun({
+            text: `[Image: ${element.placeholder}]`,
+            font: APA.FONT,
+            size: APA.FONT_SIZE,
+          }),
+        ],
+      }),
+    );
+  } else if (element.image) {
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: singleParagraphSpacing(),
+        children: [
+          new ImageRun({
+            type: element.image.type,
+            data: element.image.data,
+            transformation: {
+              width: element.image.width,
+              height: element.image.height,
+            },
+          }),
+        ],
+      }),
+    );
+  }
 
   if (element.note) {
     out.push(renderNoteParagraph(element.note));
@@ -809,13 +867,16 @@ function renderCodeBlock(element: CodeBlockElement): Paragraph[] {
 }
 
 function runToTextRun(run: Run): TextRun {
+  if (run.lineBreak) {
+    return new TextRun({ text: "", break: 1 });
+  }
   return new TextRun({
     text: run.text,
     bold: run.bold,
     italics: run.italic,
     strike: run.strike,
-    font: APA.FONT,
-    size: APA.FONT_SIZE,
+    font: run.code ? APA.CODE_FONT : APA.FONT,
+    size: run.code ? APA.CODE_FONT_SIZE : APA.FONT_SIZE,
   });
 }
 

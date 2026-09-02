@@ -35,6 +35,7 @@ import type {
   FootnoteNote,
   ImagePayload,
   TableCellRuns,
+  TableElement,
 } from "./types.js";
 import type { ParsedDocument } from "./parse.js";
 import { loadImage } from "./image.js";
@@ -52,6 +53,7 @@ interface TransformContext {
   baseDir?: string;
   tableCount: number;
   figureCount: number;
+  warnings: string[];
 }
 
 export function transform(
@@ -91,6 +93,7 @@ export function transform(
     baseDir: options.baseDir,
     tableCount: 0,
     figureCount: 0,
+    warnings: [],
   };
 
   collectFootnotes(mdast, ctx);
@@ -101,7 +104,6 @@ export function transform(
 
   // Walk mdast and build body elements
   const body: BodyElement[] = [];
-
   visit(mdast, (node) => {
     if (node.type === "yaml") return;
 
@@ -187,9 +189,10 @@ export function transform(
     meta: fm,
     titlePage,
     abstract,
-    body,
+    body: mergeRunInHeadings(body),
     references: citedRefs,
     footnotes,
+    warnings: ctx.warnings,
   };
 }
 
@@ -221,6 +224,27 @@ function collectFootnotes(mdast: Root, ctx: TransformContext): void {
 function attachCaptions(mdast: Root): void {
   const top = mdast.children;
   const consumed = new Set<number>();
+  // Caption/note line index → index of the table/figure it attached to. Lets a
+  // note line following a caption line attach to the same target (": caption"
+  // stacked with "Note: ..." on the same table/figure).
+  const targetOf = new Map<number, number>();
+
+  const isTarget = (j: number) =>
+    j >= 0 &&
+    j < top.length &&
+    (top[j].type === "table" ||
+      (top[j].type === "paragraph" && isImageOnly(top[j] as MdastParagraph)));
+
+  const findTarget = (i: number): number | undefined => {
+    // Directly adjacent target wins over one chained via a caption line;
+    // behind beats ahead so "table → : caption → Note:" sticks together.
+    if (isTarget(i - 1)) return i - 1;
+    const chainedBefore = targetOf.get(i - 1);
+    if (chainedBefore !== undefined) return chainedBefore;
+    if (isTarget(i + 1)) return i + 1;
+    return targetOf.get(i + 1);
+  };
+
   for (let i = 0; i < top.length; i++) {
     const node = top[i];
     if (node.type !== "paragraph" || consumed.has(i)) continue;
@@ -230,20 +254,14 @@ function attachCaptions(mdast: Root): void {
     const captionMatch = text.match(/^:\s*(.+)$/);
     if (!noteMatch && !captionMatch) continue;
 
-    const targetIdx = [i - 1, i + 1].find(
-      (j) =>
-        j >= 0 &&
-        j < top.length &&
-        !consumed.has(j) &&
-        (top[j].type === "table" ||
-          (top[j].type === "paragraph" && isImageOnly(top[j] as MdastParagraph))),
-    );
+    const targetIdx = findTarget(i);
     if (targetIdx === undefined) continue;
 
     const extra = top[targetIdx] as unknown as Record<string, unknown>;
     if (noteMatch) extra.note ??= noteMatch[1];
     else extra.caption ??= captionMatch![1];
     consumed.add(i);
+    targetOf.set(i, targetIdx);
   }
 
   if (consumed.size > 0) {
@@ -268,8 +286,16 @@ function tryBuildFigure(node: MdastParagraph, ctx: TransformContext): BodyElemen
   const img = getImageOnly(node);
   if (!img) return null;
 
-  const payload = loadImagePayload(img, ctx);
-  if (!payload) return null;
+  // Remote images cannot be embedded; keep the figure structure (label,
+  // caption, note) around a text placeholder instead of dropping it.
+  let payload: ImagePayload | null | undefined;
+  if (/^https?:\/\//i.test(img.url)) {
+    ctx.warnings.push(
+      `Remote image "${img.url}" is not embedded; replaced with a text placeholder`,
+    );
+  } else {
+    payload = loadImagePayload(img, ctx);
+  }
 
   ctx.figureCount++;
   const extra = node as unknown as Record<string, unknown>;
@@ -278,7 +304,7 @@ function tryBuildFigure(node: MdastParagraph, ctx: TransformContext): BodyElemen
     number: ctx.figureCount,
     caption: (extra.caption as string | undefined) ?? img.title ?? img.alt ?? undefined,
     note: extra.note as string | undefined,
-    image: payload,
+    ...(payload ? { image: payload } : { placeholder: img.title ?? img.alt ?? img.url }),
   };
 }
 
@@ -317,6 +343,7 @@ function buildTableElement(node: MdastTable, ctx: TransformContext): BodyElement
     note: ctxExtra.note as string | undefined,
     header,
     rows: rest,
+    align: (node.align ?? undefined) as TableElement["align"],
   };
 }
 
@@ -331,6 +358,42 @@ function mapHeadingLevel(mdDepth: number): 1 | 2 | 3 | 4 | 5 {
   if (mdDepth === 3) return 3;
   if (mdDepth === 4) return 4;
   return 5;
+}
+
+// APA 2.27: Level 4/5 headings are run-in — they share the line with the
+// paragraph that follows. Merge an L4/L5 heading into the next paragraph as
+// bold (L4) or bold-italic (L5) leading runs ending with a period.
+function mergeRunInHeadings(elements: BodyElement[]): BodyElement[] {
+  const out: BodyElement[] = [];
+  for (let i = 0; i < elements.length; i++) {
+    const el = elements[i];
+    if (el.type === "block_quote") {
+      out.push({ ...el, children: mergeRunInHeadings(el.children) });
+      continue;
+    }
+    const next = elements[i + 1];
+    if (
+      el.type === "heading" &&
+      (el.level === 4 || el.level === 5) &&
+      next?.type === "paragraph"
+    ) {
+      out.push({
+        type: "paragraph",
+        runs: [
+          {
+            text: `${el.text.endsWith(".") ? el.text : el.text + "."} `,
+            bold: true,
+            italic: el.level === 5,
+          },
+          ...next.runs,
+        ],
+      });
+      i++;
+      continue;
+    }
+    out.push(el);
+  }
+  return out;
 }
 
 type TextLike = Heading | MdastParagraph | PhrasingContent;
@@ -382,9 +445,9 @@ function processInline(
         runs.push({ text: ` (${child.url})` });
       }
     } else if (child.type === "inlineCode") {
-      runs.push({ text: child.value });
+      runs.push({ text: child.value, code: true });
     } else if (child.type === "break") {
-      runs.push({ text: "\n" });
+      runs.push({ text: "", lineBreak: true });
     } else if (child.type === "footnoteReference") {
       const id = ctx.footnoteIds.get(child.identifier);
       if (id !== undefined) {
@@ -412,19 +475,18 @@ function expandCitations(
   references: Record<string, ReferenceEntry>,
 ): Run[] {
   const runs: Run[] = [];
-  const regex = /\[@([\w;@.\s-]+?)\]|@(\w+)(?:\[([^\]]*)\])?/g;
+  const regex = /\[@([^\]]+?)\]|@(\w+)(?:\[([^\]]*)\])?/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
 
   while ((match = regex.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      runs.push({ text: text.slice(lastIndex, match.index) });
+      pushText(runs, text.slice(lastIndex, match.index));
     }
 
     if (match[1] !== undefined) {
-      // Parenthetical: [@key1; @key2]
-      const keys = match[1].split(";").map((k) => k.trim().replace(/^@/, ""));
-      runs.push(...formatParentheticalCitation(keys, match, references));
+      // Parenthetical: [@key1; @key2] possibly with locators
+      runs.push(...formatParentheticalCitation(parseParenCitation(match[1]), references));
     } else if (match[2] !== undefined) {
       // Narrative: @key
       const key = match[2];
@@ -442,30 +504,80 @@ function expandCitations(
   }
 
   if (lastIndex < text.length) {
-    runs.push({ text: text.slice(lastIndex) });
+    pushText(runs, text.slice(lastIndex));
   }
 
   return runs;
 }
 
+// Markdown soft breaks survive as raw \n inside text values; emit real
+// line-break runs so the DOCX carries <w:br/> instead of a bare \n in <w:t>.
+function pushText(runs: Run[], text: string): void {
+  const parts = text.split("\n");
+  parts.forEach((part, i) => {
+    if (i > 0) runs.push({ text: "", lineBreak: true });
+    if (part) runs.push({ text: part });
+  });
+}
+
+interface ParenCitation {
+  key: string;
+  locator?: string;
+}
+
+// Parse the inside of a bracketed citation (the leading "@" of the first key
+// is already consumed by the regex): handles [@key1; @key2], [@key, p. 45],
+// [@key p. 45] or [@key1; p. 45]. A part without a leading @ continues the
+// previous key's locator; a bare first part is "@key locator" with the @
+// stripped, or a lone bad key so validation still flags it ("[@p. 45]").
+function parseParenCitation(inner: string): ParenCitation[] {
+  const out: ParenCitation[] = [];
+  for (const raw of inner.split(";")) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (part.startsWith("@")) {
+      const m = part.match(/^@(\w+)\s*(.*)$/);
+      if (m) {
+        const locator = m[2]
+          ?.replace(/^[\s,]+/, "")
+          .replace(/^\[(.*)\]$/, "$1")
+          .trim();
+        out.push(locator ? { key: m[1], locator } : { key: m[1] });
+        continue;
+      }
+    } else if (out.length > 0) {
+      const prev = out[out.length - 1];
+      prev.locator = prev.locator ? `${prev.locator}; ${part}` : part;
+      continue;
+    } else {
+      const m = part.match(/^([\w-]+)(?:[\s,]+(.+))?$/);
+      if (m) {
+        out.push(m[2] ? { key: m[1], locator: m[2].trim() } : { key: m[1] });
+        continue;
+      }
+    }
+    out.push({ key: part.replace(/^@/, "") });
+  }
+  return out;
+}
+
 function formatParentheticalCitation(
-  keys: string[],
-  _match: RegExpExecArray,
+  parsed: ParenCitation[],
   references: Record<string, ReferenceEntry>,
 ): Run[] {
   const runs: Run[] = [];
   runs.push({ text: "(" });
 
-  const sortedKeys = [...keys].sort((a, b) => {
-    const refA = references[a];
-    const refB = references[b];
-    const authorA = refA ? getSortKey(refA) : a;
-    const authorB = refB ? getSortKey(refB) : b;
+  const sorted = [...parsed].sort((a, b) => {
+    const refA = references[a.key];
+    const refB = references[b.key];
+    const authorA = refA ? getSortKey(refA) : a.key;
+    const authorB = refB ? getSortKey(refB) : b.key;
     return authorA.localeCompare(authorB);
   });
 
-  for (let i = 0; i < sortedKeys.length; i++) {
-    const key = sortedKeys[i];
+  for (let i = 0; i < sorted.length; i++) {
+    const { key, locator } = sorted[i];
     const ref = references[key];
 
     if (i > 0) runs.push({ text: "; " });
@@ -473,6 +585,9 @@ function formatParentheticalCitation(
     if (ref) {
       const authorStr = formatAuthorCitation(ref, "parenthetical");
       runs.push({ text: `${authorStr}, ${formatYear(ref)}` });
+      if (locator) {
+        runs.push({ text: `, ${locator}` });
+      }
     } else {
       runs.push({ text: key, italic: true });
     }
@@ -504,14 +619,21 @@ function formatAuthorCitation(
   const connector = mode === "parenthetical" ? "&" : "and";
 
   if (authors.length === 1) {
-    return getAuthorName(authors[0]);
+    return citationAuthorName(authors[0]);
   }
 
   if (authors.length === 2) {
-    return `${getAuthorName(authors[0])} ${connector} ${getAuthorName(authors[1])}`;
+    return `${citationAuthorName(authors[0])} ${connector} ${citationAuthorName(authors[1])}`;
   }
 
-  return `${getAuthorName(authors[0])} et al.`;
+  return `${citationAuthorName(authors[0])} et al.`;
+}
+
+// APA in-text citations use the surname only; initials appear in the
+// reference list. Organization authors keep their full name.
+function citationAuthorName(author: AuthorEntry): string {
+  if (typeof author !== "string") return author.organization;
+  return author.includes(",") ? author.split(",")[0].trim() : author;
 }
 
 function getAuthorName(author: AuthorEntry): string {
@@ -535,14 +657,13 @@ export function collectCitationKeys(mdast: Root): Set<string> {
       keys.add(match[1]);
     }
   });
-  // Also check parenthetical citations: [@key1; @key2]
+  // Also check bracketed citations; parseParenCitation extracts real keys and
+  // keeps locators out ("[@key; p. 45]")
   visit(mdast, "text", (node: Text) => {
-    const regex = /\[@([\w;@.\s-]+?)\]/g;
+    const regex = /\[@([^\]]+?)\]/g;
     let match: RegExpExecArray | null;
     while ((match = regex.exec(node.value)) !== null) {
-      match[1].split(";").forEach((k) => {
-        keys.add(k.trim().replace(/^@/, ""));
-      });
+      parseParenCitation(match[1]).forEach(({ key }) => keys.add(key));
     }
   });
   return keys;
@@ -895,5 +1016,5 @@ function processBlockChildren(
     }
   }
 
-  return elements;
+  return mergeRunInHeadings(elements);
 }

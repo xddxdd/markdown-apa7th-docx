@@ -13,7 +13,7 @@ keywords: [sleep deprivation, cognitive performance, attention, working memory]
 references:
   smith2023:
     type: journal_article
-    author: [Smith, J., Jones, A. R., Lee, C.]
+    author: ["Smith, J.", "Jones, A. R.", "Lee, C."]
     year: 2023
     title: Effects of sleep deprivation on cognitive performance
     journal: Journal of Sleep Research
@@ -23,13 +23,13 @@ references:
     doi: 10.1234/jsr.2023.045
   jones2024:
     type: book
-    author: [Jones, A. R.]
+    author: ["Jones, A. R."]
     year: 2024
     title: The science of sleep and cognition
     publisher: Academic Press
   brown2022:
     type: journal_article
-    author: [Brown, M., Davis, K. L.]
+    author: ["Brown, M.", "Davis, K. L."]
     year: 2022
     title: Decision-making under fatigue
     journal: Cognitive Psychology Reports
@@ -38,14 +38,14 @@ references:
     doi: 10.5678/cpr.2022.012
   williams2021:
     type: web_page
-    author: [Williams, T.]
+    author: ["Williams, T."]
     year: 2021
     title: Sleep deprivation screening tools
     website: National Sleep Foundation
     url: https://www.sleepfoundation.org/screening-tools
   apa2020:
     type: book
-    author: [American Psychological Association]
+    author: [{ organization: "American Psychological Association" }]
     year: 2020
     title: Publication manual of the American Psychological Association
     edition: 7

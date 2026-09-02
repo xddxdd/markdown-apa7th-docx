@@ -116,11 +116,12 @@ describe("transform: tables", () => {
 });
 
 describe("transform: figures", () => {
-  it("falls back to alt text for remote images", () => {
+  it("keeps the figure with a placeholder for remote images", () => {
     const body = transformBody("![A chart](https://example.com/chart.png)");
-    // Remote images are not embedded — figure is not built
     const figures = body.filter((el) => el.type === "figure");
-    expect(figures).toHaveLength(0);
+    expect(figures).toHaveLength(1);
+    const fig = figures[0] as { placeholder?: string };
+    expect(fig.placeholder).toBe("A chart");
   });
 });
 
@@ -184,5 +185,124 @@ describe("citation keys still collected", () => {
     expect(collectCitationKeys(parsed.mdast)).toEqual(
       new Set(["smith2023", "brown2022", "jones2024"]),
     );
+  });
+});
+const REFS_FM = [
+  "---",
+  'title: Test',
+  "author: Tester",
+  "references:",
+  "  smith2023:",
+  "    type: journal_article",
+  '    author: ["Smith, J.", "Jones, A. R.", "Lee, C."]',
+  "    year: 2023",
+  "    title: A study",
+  "    journal: Journal of Studies",
+  "    volume: 1",
+  "    pages: 1-2",
+  "  adams2020:",
+  "    type: book",
+  '    author: ["Adams, B."]',
+  "    year: 2020",
+  "    title: A book",
+  "    publisher: Press",
+  "---\n",
+].join("\n");
+
+function transformFull(md: string): SemanticModel {
+  return transform(parseMarkdown(REFS_FM + md));
+}
+
+describe("transform: regression fixes", () => {
+  it("marks inline code runs with code styling", () => {
+    const body = transformBody("Uses `const x = 1` here.");
+    const para = body[0];
+    if (para.type !== "paragraph") throw new Error("expected paragraph");
+    const code = para.runs.find((r) => r.code);
+    expect(code?.text).toBe("const x = 1");
+  });
+
+  it("renders soft line breaks as line-break runs", () => {
+    const body = transformBody("Line one\nLine two");
+    const para = body[0];
+    if (para.type !== "paragraph") throw new Error("expected paragraph");
+    expect(para.runs.some((r) => r.lineBreak)).toBe(true);
+    expect(runsText(para.runs)).toBe("Line oneLine two");
+  });
+
+  it("keeps nested blockquotes", () => {
+    const body = transformBody("> Outer.\n>\n> > Nested.");
+    expect(body[0].type).toBe("block_quote");
+    if (body[0].type !== "block_quote") return;
+    const nested = body[0].children.find((c) => c.type === "block_quote");
+    expect(nested).toBeDefined();
+  });
+
+  it("keeps lists inside blockquotes", () => {
+    const body = transformBody("> Quote:\n>\n> - one\n> - two");
+    if (body[0].type !== "block_quote") throw new Error("expected block_quote");
+    const list = body[0].children.find((el) => el.type === "bullet_list");
+    expect(list).toBeDefined();
+  });
+
+  it("captures GFM column alignment", () => {
+    const body = transformBody(
+      "| L | C | R |\n|:--|:-:|--:|\n| a | b | c |",
+    );
+    if (body[0].type !== "table") throw new Error("expected table");
+    expect(body[0].align).toEqual(["left", "center", "right"]);
+  });
+
+  it("stacks a caption and a Note on the same table", () => {
+    const body = transformBody(
+      "| a | b |\n| - | - |\n\n: Caption here\n\nNote: Stacked note.",
+    );
+    if (body[0].type !== "table") throw new Error("expected table");
+    expect(body[0].caption).toBe("Caption here");
+    expect(body[0].note).toBe("Stacked note.");
+  });
+
+  it("supports parenthetical citations with locators", () => {
+    const model = transformFull("Findings [@smith2023; p. 45] and [@adams2020, pp. 5-7].");
+    const para = model.body[0];
+    if (para.type !== "paragraph") throw new Error("expected paragraph");
+    const text = runsText(para.runs);
+    expect(text).toContain("(Smith et al., 2023, p. 45)");
+    expect(text).toContain("(Adams, 2020, pp. 5-7)");
+  });
+
+  it("does not treat locator text as citation keys", () => {
+    const parsed = parseMarkdown(REFS_FM + "See [@smith2023; p. 45].");
+    expect(collectCitationKeys(parsed.mdast)).toEqual(new Set(["smith2023"]));
+  });
+
+  it("uses surname only for in-text citations", () => {
+    const model = transformFull("Shown by @adams2020 clearly. Also [@smith2023].");
+    const para = model.body[0];
+    if (para.type !== "paragraph") throw new Error("expected paragraph");
+    const text = runsText(para.runs);
+    expect(text).toContain("Adams (2020)");
+    expect(text).toContain("(Smith et al., 2023)");
+  });
+
+  it("merges level 4/5 headings into the following paragraph (run-in)", () => {
+    const body = transformBody("#### A run-in heading\n\nParagraph text here.");
+    expect(body).toHaveLength(1);
+    if (body[0].type !== "paragraph") throw new Error("expected paragraph");
+    const bold = body[0].runs[0];
+    expect(bold.text).toBe("A run-in heading. ");
+    expect(bold.bold).toBe(true);
+  });
+
+  it("keeps remote-image figures with a placeholder and a warning", () => {
+    const model = transformFull("![Remote chart](https://example.com/c.png)\n\n: Caption kept");
+    const figures = model.body.filter((el) => el.type === "figure") as Extract<
+      BodyElement,
+      { type: "figure" }
+    >[];
+    expect(figures).toHaveLength(1);
+    expect(figures[0].placeholder).toBe("Remote chart");
+    expect(figures[0].caption).toBe("Caption kept");
+    expect(model.warnings.some((w) => w.includes("Remote image"))).toBe(true);
   });
 });

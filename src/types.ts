@@ -121,6 +121,10 @@ export interface Run {
   bold?: boolean;
   italic?: boolean;
   strike?: boolean;
+  /** Monospace inline-code styling (Courier New, 10pt). */
+  code?: boolean;
+  /** Renders as a line break (no text); text is empty. */
+  lineBreak?: boolean;
   /** When set, this run renders as a footnote reference marker instead of text. */
   footnoteId?: number;
   /** When set, this run renders as an embedded image instead of text. */
@@ -177,6 +181,8 @@ export interface TableElement {
   note?: string; // from a "Note: ..." line after the table
   header: TableCellRuns[];
   rows: TableCellRuns[][];
+  /** Per-column body-cell alignment from the GFM delimiter row. */
+  align?: ("left" | "center" | "right" | null)[];
 }
 
 export interface FigureElement {
@@ -184,7 +190,9 @@ export interface FigureElement {
   number: number; // sequential "Figure N" label
   caption?: string;
   note?: string;
-  image: ImagePayload;
+  image?: ImagePayload;
+  /** Shown instead of an image when the source cannot be embedded (e.g. remote URL). */
+  placeholder?: string;
 }
 
 export interface CodeBlockElement {
@@ -235,6 +243,8 @@ export interface SemanticModel {
   body: BodyElement[];
   references: FormattedReference[];
   footnotes: FootnoteNote[];
+  /** Non-fatal issues found during transform (printed by the CLI). */
+  warnings: string[];
 }
 
 export interface TitlePageContent {

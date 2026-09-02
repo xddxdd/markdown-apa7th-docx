@@ -47,7 +47,7 @@ tests/
 | `BodyElement` | Union | `types.ts` | heading, paragraph, block_quote, bullet_list, ordered_list, page_break |
 | `BodyElement` | Union | `types.ts` | heading, paragraph, block_quote, bullet_list, ordered_list, table, figure, code_block, page_break |
 | `FormattedReference` | Interface | `types.ts` | Pre-formatted reference with runs + sortKey |
-| `Run` | Interface | `types.ts` | Text run with bold/italic/strike/footnoteId/image — rendering primitive |
+| `Run` | Interface | `types.ts` | Text run with bold/italic/strike/code/lineBreak/footnoteId/image — rendering primitive |
 | `ImagePayload` | Interface | `types.ts` | Embedded image: buffer, type, display size in px (96 dpi) |
 | `loadImage()` | Function | `image.ts` | File → ImagePayload; sizes scaled to ≤6.5in content width |
 | `APA` | Const object | `styles.ts` | All APA 7th formatting constants (margins, fonts, spacing in twips) |
@@ -56,26 +56,29 @@ tests/
 | `validateFrontmatter()` | Function | `validate.ts` | Schema validation — required fields, running head length, abstract words |
 | `validateReferences()` | Function | `validate.ts` | Per-type reference validation — required fields for each ref type |
 | `validateCitations()` | Function | `validate.ts` | Cross-check cited keys vs defined references |
+| `parseParenCitation()` | Function | `transform.ts` | Parses bracketed citation innards — keys plus optional locators (`[@k; p. 45]`) |
+| `mergeRunInHeadings()` | Function | `transform.ts` | Merges APA L4/L5 headings into the following paragraph (run-in) |
 | `renderToDocx()` | Function | `render.ts` | SemanticModel → Buffer (async) |
 
 ## SUPPORTED MARKDOWN
 
-- Headings H1–H5 → APA levels 1–5; `---` → page break
-- Bold/italic/strikethrough/inline code; links render as "text (url)"
-- Blockquotes (0.5" left indent); bullet/numbered lists (bullet/numeral replaces the 0.5" first-line indent, wrapped lines flush to the margin, +0.25" per nesting level; nested lists and multi-paragraph items supported)
-- GFM tables → APA tables: bold "Table N" label, italic caption, top/header-bottom/bottom borders only, header centered, single-spaced cells
-- Image-only paragraphs → APA figures: bold "Figure N", italic caption, embedded image; local PNG/JPEG/GIF/BMP only (remote URLs fall back to `[Image: ...]` placeholder)
+- Headings H1–H5 → APA levels 1–5; `---` → page break; levels 4–5 are run-in (merged into the following paragraph as bold/bold-italic leading runs, APA 2.27, via `mergeRunInHeadings()`)
+- Bold/italic/strikethrough/inline code; inline code runs carry `Run.code` and render in Courier New 10pt; hard/soft line breaks become real `<w:br/>` via `Run.lineBreak`
+- Links render as "text (url)"
+- Blockquotes (0.5" left indent); nested blockquotes indent +0.5" per level; lists inside blockquotes shift by the quote indent; bullet/numbered lists (bullet/numeral replaces the 0.5" first-line indent, wrapped lines flush to the margin, +0.25" per nesting level; nested lists and multi-paragraph items supported)
+- GFM tables → APA tables: bold "Table N" label, italic caption, top/header-bottom/bottom borders only, header centered, single-spaced cells; GFM delimiter-row alignment markers (`:---`, `:---:`, `---:`) set body-cell alignment (header stays centered)
+- Image-only paragraphs → APA figures: bold "Figure N", italic caption, embedded image; local PNG/JPEG/GIF/BMP only. Remote URLs keep the figure structure (label/caption/note) around a `[Image: ...]` placeholder, with a warning in `SemanticModel.warnings`
 - GFM footnotes (`[^id]` + definition) → real Word footnotes (docx `footnotes` option + `FootnoteReferenceRun`), numbered by first-reference order
 - Code fences → Courier New 10pt, single-spaced lines
-- Table/figure caption: a `: caption` line adjacent to the table/image; note: a `Note: ...` line adjacent (consumed from the body; see `attachCaptions()`)
-- Citations: `@key`, `[@key]`, `[@k1; @k2]`, `@key[locator]`
+- Table/figure caption: a `: caption` line adjacent to the table/image; note: a `Note: ...` line adjacent (a note may directly follow the caption line and attaches to the same target; see `attachCaptions()`)
+- Citations: `@key`, `[@key]`, `[@k1; @k2]`, `@key[locator]`, `[@key locator]`, `[@key, locator]`, `[@k1; locator]` (locator continues the previous key) — parsed by `parseParenCitation()`
 
 ## CONVENTIONS
 
 - **Pipeline order**: parse → validate → transform → render. Each stage is a pure function.
 - **APA constants**: All in `APA` object in `styles.ts`. Values in twips (1 inch = 1440 twips) or half-points (12pt = 24). Never hardcoded elsewhere.
 - **Reference types**: Discriminated union on `type` field. Each type has its own `formatXxx()` function in `transform.ts`.
-- **Citation syntax**: `@key` (narrative), `[@key]` (parenthetical), `[@key1; @key2]` (multiple), `@key[p. 45]` (with locator).
+- **Citation syntax**: `@key` (narrative), `[@key]` (parenthetical), `[@key1; @key2]` (multiple), `@key[p. 45]` / `[@key p. 45]` / `[@key, p. 45]` (locator). In-text citations use surname only (`citationAuthorName()`); the reference list keeps full names.
 - **Headings**: Markdown levels map 1:1 to APA levels (H1→L1 centered, H2→L2 flush-left, etc.). The paper title comes from frontmatter only — do NOT include `# Title` in the markdown body.
 - **References section**: Auto-generated from `references:` in frontmatter. Do NOT write `## References` in the markdown body.
 - **Page breaks**: Use `---` (thematic break) in markdown to create a page break in the DOCX output.
@@ -90,6 +93,7 @@ tests/
 - **Do NOT** include the paper title as an H1 in the markdown body — it comes from frontmatter.
 - **Do NOT** use `AlignmentType.JUSTIFIED` — APA specifies left-aligned (ragged right).
 - **Do NOT** add extra spacing between paragraphs — APA requires `before: 0, after: 0`.
+- **YAML author lists**: unquoted `[Smith, J.]` splits into two authors at the comma — always quote authors containing commas (`["Smith, J."]`); `validateFrontmatter()`/`validateReferences()` warn on initials-only entries like "J."
 
 ## UNIQUE STYLES
 

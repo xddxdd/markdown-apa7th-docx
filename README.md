@@ -68,7 +68,9 @@ Previous research [@smith2023; @jones2024] has demonstrated...
 | `[@key]` | Parenthetical citation |
 | `[@key1; @key2]` | Multiple parenthetical citations |
 | `@key[p. 45]` | Narrative with locator |
-| `[@key][pp. 45-47]` | Parenthetical with locator |
+| `[@key p. 45]` | Parenthetical with locator |
+| `[@key, p. 45]` | Parenthetical with locator (pandoc style) |
+| `[@key1; p. 45]` | Locator continuing the previous key |
 
 ### Reference Types
 
@@ -76,7 +78,7 @@ Previous research [@smith2023; @jones2024] has demonstrated...
 
 ### Tables
 
-GFM pipe tables are rendered as APA tables (bold "Table N" label, italic title, horizontal borders only). Add an italic caption with a `: ...` line before or after the table, and a note with a `Note: ...` line:
+GFM pipe tables are rendered as APA tables (bold "Table N" label, italic title, horizontal borders only). Add an italic caption with a `: ...` line before or after the table, and a note with a `Note: ...` line (the note may directly follow the caption line):
 
 ```markdown
 Table 1 summarizes the results.
@@ -90,9 +92,11 @@ Table 1 summarizes the results.
 Note: Scores are means across 60 participants.
 ```
 
+Column alignment markers in the delimiter row (`:---`, `:---:`, `---:`) set body-cell alignment; the header row stays centered per APA.
+
 ### Figures
 
-An image alone in a paragraph becomes an APA figure (bold "Figure N" label, italic caption, embedded image). Local images are resolved relative to the input file; PNG, JPEG, GIF, and BMP are supported:
+An image alone in a paragraph becomes an APA figure (bold "Figure N" label, italic caption, embedded image). Local images are resolved relative to the input file; PNG, JPEG, GIF, and BMP are supported. Remote-URL images cannot be embedded — the figure keeps its label/caption/note around a `[Image: ...]` text placeholder and the CLI prints a warning:
 
 ```markdown
 ![Mean scores by condition](figures/scores.png)
@@ -112,12 +116,13 @@ Sleep deprivation impaired attention.[^1]
 
 ### Other Markdown
 
-- Headings map 1:1 to APA heading levels 1–5
+- Headings map 1:1 to APA heading levels 1–5; levels 4–5 are run-in (merged into the following paragraph, APA 2.27)
 - `---` creates a page break
-- `> blockquote` renders as an indented APA block quote
+- `> blockquote` renders as an indented APA block quote; nested quotes and lists inside quotes are supported
 - Bullet and numbered lists: bullet/numeral replaces the 0.5" first-line indent, wrapped lines flush to the margin, nested levels +0.25"
 - ```` ``` ```` code fences render in Courier New, 10pt
-- `~~strikethrough~~`, `**bold**`, `*italic*`, and inline code are supported
+- `~~strikethrough~~`, `**bold**`, `*italic*`, inline code (Courier New 10pt), and hard line breaks are supported
+- YAML author lists must quote names containing commas: `author: ["Smith, J."]` — unquoted `[Smith, J.]` splits into two authors (a validation warning catches this)
 
 ### Paper Types
 

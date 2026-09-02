@@ -36,6 +36,17 @@ export function validateFrontmatter(fm: unknown): ValidationResult {
       path: "author",
       message: '"author" must be a string or array of strings',
     });
+  } else if (Array.isArray(f.author)) {
+    // Same YAML flow-list split trap as in references: [Doe, J.] becomes two
+    // entries "Doe" and "J." on the title page.
+    for (const a of f.author) {
+      if (/^[A-Z](\.\s?[A-Z])*\.$/.test((a as string).trim())) {
+        warnings.push({
+          path: "author",
+          message: `Author entry "${a}" looks like bare initials — unquoted YAML flow lists split on commas; quote each author, e.g. ["Doe, J."]`,
+        });
+      }
+    }
   }
 
   if (f.running_head && typeof f.running_head === "string") {
@@ -120,6 +131,17 @@ export function validateReferences(
         path: `${prefix}.author`,
         message: `Reference "${key}" must have at least one author`,
       });
+    } else {
+      // YAML flow lists split on commas: author: [Smith, J.] becomes the two
+      // authors "Smith" and "J.". An initials-only entry is the telltale sign.
+      for (const a of ref.author) {
+        if (typeof a === "string" && /^[A-Z](\.\s?[A-Z])*\.$/.test(a.trim())) {
+          warnings.push({
+            path: `${prefix}.author`,
+            message: `Author entry "${a}" looks like bare initials — unquoted YAML flow lists split on commas; quote each author, e.g. author: ["Smith, J."]`,
+          });
+        }
+      }
     }
 
     if (ref.year === undefined && ref.year !== 0) {

@@ -58,6 +58,9 @@ export async function main(args: string[]): Promise<void> {
   }
 
   const model = transform(parsed, { baseDir: dirname(inputPath) });
+  for (const warning of model.warnings) {
+    console.warn(`  ⚠ ${warning}`);
+  }
   const buffer = await renderToDocx(model);
 
   writeFileSync(outputPath, buffer);
