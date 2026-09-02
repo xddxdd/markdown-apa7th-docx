@@ -306,3 +306,57 @@ describe("transform: regression fixes", () => {
     expect(model.warnings.some((w) => w.includes("Remote image"))).toBe(true);
   });
 });
+
+describe("transform: captions between adjacent tables", () => {
+  it("does not drop captions when two tables each have caption above and note below", () => {
+    const body = transformBody(
+      [
+        ": Caption one",
+        "",
+        "| a | b |",
+        "| - | - |",
+        "",
+        "Note: Note one.",
+        "",
+        ": Caption two",
+        "",
+        "| c | d |",
+        "| - | - |",
+        "",
+        "Note: Note two.",
+      ].join("\n"),
+    );
+    const tables = body.filter((el) => el.type === "table") as Extract<
+      BodyElement,
+      { type: "table" }
+    >[];
+    expect(tables).toHaveLength(2);
+    expect(tables[0].caption).toBe("Caption one");
+    expect(tables[0].note).toBe("Note one.");
+    expect(tables[1].caption).toBe("Caption two");
+    expect(tables[1].note).toBe("Note two.");
+  });
+
+  it("gives a caption between two tables to the table missing its caption", () => {
+    const body = transformBody(
+      [
+        "| a | b |",
+        "| - | - |",
+        "",
+        ": Caption one",
+        "",
+        ": Caption two",
+        "",
+        "| c | d |",
+        "| - | - |",
+      ].join("\n"),
+    );
+    const tables = body.filter((el) => el.type === "table") as Extract<
+      BodyElement,
+      { type: "table" }
+    >[];
+    expect(tables).toHaveLength(2);
+    expect(tables[0].caption).toBe("Caption one");
+    expect(tables[1].caption).toBe("Caption two");
+  });
+});

@@ -81,7 +81,8 @@ export function transform(
   let abstract: AbstractContent | undefined;
   if (fm.abstract) {
     abstract = {
-      text: fm.abstract,
+      // YAML literal blocks leave a trailing newline; trim it for clean runs
+      text: fm.abstract.trim(),
       keywords: fm.keywords,
     };
   }
@@ -235,14 +236,24 @@ function attachCaptions(mdast: Root): void {
     (top[j].type === "table" ||
       (top[j].type === "paragraph" && isImageOnly(top[j] as MdastParagraph)));
 
-  const findTarget = (i: number): number | undefined => {
-    // Directly adjacent target wins over one chained via a caption line;
-    // behind beats ahead so "table → : caption → Note:" sticks together.
-    if (isTarget(i - 1)) return i - 1;
+  const findTarget = (i: number, isNote: boolean): number | undefined => {
+    // Behind beats ahead so "table → : caption → Note:" sticks together;
+    // targets chained via a caption line keep stacked notes attached. But a
+    // target that already carries this caption/note is skipped, so a caption
+    // line between two tables goes to the table still missing its caption.
+    const hasProp = (j: number) => {
+      const extra = top[j] as unknown as Record<string, unknown>;
+      return isNote ? extra.note !== undefined : extra.caption !== undefined;
+    };
+    const candidates: number[] = [];
+    if (isTarget(i - 1)) candidates.push(i - 1);
     const chainedBefore = targetOf.get(i - 1);
-    if (chainedBefore !== undefined) return chainedBefore;
-    if (isTarget(i + 1)) return i + 1;
-    return targetOf.get(i + 1);
+    if (chainedBefore !== undefined) candidates.push(chainedBefore);
+    if (isTarget(i + 1)) candidates.push(i + 1);
+    const chainedAfter = targetOf.get(i + 1);
+    if (chainedAfter !== undefined) candidates.push(chainedAfter);
+    const free = candidates.find((j) => !hasProp(j));
+    return free ?? candidates[0];
   };
 
   for (let i = 0; i < top.length; i++) {
@@ -254,7 +265,7 @@ function attachCaptions(mdast: Root): void {
     const captionMatch = text.match(/^:\s*(.+)$/);
     if (!noteMatch && !captionMatch) continue;
 
-    const targetIdx = findTarget(i);
+    const targetIdx = findTarget(i, noteMatch !== null);
     if (targetIdx === undefined) continue;
 
     const extra = top[targetIdx] as unknown as Record<string, unknown>;
